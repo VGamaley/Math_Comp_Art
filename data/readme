@@ -1,0 +1,6 @@
+Files contain sentiment for rating comments on posts. Each file has a separate post.
+Rating is a number between 0 and 1. 
+This number is a probability representing the likelihood that the analyzed text is positive or negative. 
+Values greater than 0.5 indicate positive sentiment, while values less than 0.5 indicate negative sentiment.
+
+more details: https://indico.io/blog/docs/indico-api/text-analysis/sentiment-analysis/
