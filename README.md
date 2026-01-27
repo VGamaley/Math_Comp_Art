@@ -1,8 +1,6 @@
 ---
 
-# 📘 README.md
-
-## Dynamic Sentiment Trajectory Analysis in PCA Space
+# Dynamic Sentiment Trajectory Analysis in PCA Space
 
 Цей репозиторій містить модульну реалізацію та експериментальну перевірку
 методу аналізу **динаміки настрою (sentiment)** у вигляді траєкторій
@@ -41,7 +39,7 @@
  ├─ 02_window_aggregation.R  # Агрегація часових рядів у вікнах
  ├─ 03_pca_fit.R             # Навчання PCA-моделі
  ├─ 04_projection.R          # Проєкція даних у PCA-простір
- ├─ 05_experiments.R         # Узагальнені функції запуску експериментів
+ ├─ 05_experiments.R         # Узагальнені функції запуску експериментів (наразі відсутній, на перспективу)
  ├─ 06_dynamic_metrics.R     # Динамічні та геометричні метрики траєкторій
  ├─ run_experiment_A.R       # Запуск експерименту A
  ├─ run_experiment_B.R       # Запуск експерименту B

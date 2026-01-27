@@ -1,0 +1,394 @@
+---
+title: "Експеримент A: PCA-модель для вікон сентимент-рядів"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+
+```{r}
+# Підключення модулів
+source("../R/01_import.R")
+source("../R/02_window_aggregation.R")
+source("../R/03_pca_fit.R")
+source("../R/04_projection.R")
+```
+
+## Мета експерименту
+
+Експеримент A будує PCA-модель у просторі агрегованих ознак (X_1..X_6) на навчальній вибірці:
+
+* **один часовий ряд = один вектор ознак** (одне вікно шириною (w) з кожного ряду),
+* PCA навчається на матриці (X),
+* отримуємо проєкції точок у просторі ((Z_1, Z_2)).
+
+## Параметри
+
+```{r}
+data_path <- "../data"
+w <- 10
+```
+
+## Імпорт колекції часових рядів
+
+```{r}
+ts_list <- import_collection(data_path)
+
+ts_lengths <- sapply(ts_list, length)
+summary(ts_lengths)
+length(ts_list)
+```
+
+## Формування навчальної матриці X (1 вікно з кожного ряду)
+
+> У цьому експерименті беремо **перше вікно** кожного ряду.
+
+```{r}
+build_training_set <- function(ts_list, w) {
+  rows <- lapply(ts_list, function(ts) {
+    if (length(ts) < w) return(NULL)
+    X_all <- aggregate_window(ts, w)   # всі перекривні вікна
+    X1 <- X_all[1, , drop = FALSE]     # беремо тільки перше
+    X1
+  })
+  X <- do.call(rbind, rows[!sapply(rows, is.null)])
+  X
+}
+
+X_train <- build_training_set(ts_list, w)
+dim(X_train)
+head(X_train)
+```
+
+## PCA-навчання
+
+```{r}
+pca_model <- fit_pca(X_train)
+
+explained <- summary(pca_model)$importance[2, 1:2]
+explained
+```
+
+## Проєкція у простір (Z1, Z2)
+
+```{r}
+Z <- pca_model$x[, 1:2]
+head(Z)
+```
+
+## ✅ Уніфікація знаків осей PCA (щоб збігалось з Назаренком)
+
+> У PCA знак компонент є довільним (можна домножити на −1 без зміни моделі).
+> Тут фіксуємо знаки так, щоб:
+>
+> * вісь Z2 мала **додатну** кореляцію з X1 (mean),
+> * вісь Z1 мала **додатну** кореляцію з X3 (sd).
+
+```{r}
+fix_pca_signs <- function(pca, X_train,
+                          axis_for_mean = 2, mean_col = "X1",
+                          axis_for_var  = 1, var_col  = "X3") {
+
+  Z2 <- pca$x[, 1:2, drop = FALSE]
+
+  # Фіксуємо знак осі "рівня сентименту" (mean)
+  if (cor(Z2[, axis_for_mean], X_train[[mean_col]]) < 0) {
+    pca$rotation[, axis_for_mean] <- -pca$rotation[, axis_for_mean]
+    pca$x[, axis_for_mean]        <- -pca$x[, axis_for_mean]
+    Z2[, axis_for_mean]           <- -Z2[, axis_for_mean]
+  }
+
+  # Фіксуємо знак осі "варіативності" (sd / range)
+  if (cor(Z2[, axis_for_var], X_train[[var_col]]) < 0) {
+    pca$rotation[, axis_for_var] <- -pca$rotation[, axis_for_var]
+    pca$x[, axis_for_var]        <- -pca$x[, axis_for_var]
+    Z2[, axis_for_var]           <- -Z2[, axis_for_var]
+  }
+
+  list(pca = pca, Z = Z2)
+}
+
+tmp <- fix_pca_signs(pca_model, X_train, axis_for_mean = 2, mean_col = "X1",
+                     axis_for_var = 1, var_col = "X3")
+pca_model <- tmp$pca
+Z <- tmp$Z
+rm(tmp)
+```
+
+## Візуалізація: scatter plot (Z1–Z2)
+
+```{r}
+xlab_txt <- paste0("Z1 (", round(explained[1] * 100, 1), "%)")
+ylab_txt <- paste0("Z2 (", round(explained[2] * 100, 1), "%)")
+
+{
+  plot(
+    Z[, 1], Z[, 2],
+    pch = 16, cex = 0.6,
+    xlab = xlab_txt,
+    ylab = ylab_txt,
+    main = paste0("Experiment A: PCA projection (w = ", w, ")")
+  )
+
+  abline(h = 0, v = 0, lty = 2, col = "gray")
+}
+```
+
+## (Опційно) ✅ Акуратний biplot: точки + вектори навантажень X1–X6
+
+> Це “симпатичний” варіант: стрілки масштабуємо під діапазон точки, тому вони завжди добре читаються.
+
+```{r}
+
+# Для статті (стірлки векторів не масштабуються)
+
+# plot_pca_with_loadings <- function(Z, pca, explained_variance,
+#                                    point_cex = 0.55, point_pch = 16,
+#                                    arrow_scale = 0.85, label_cex = 0.9) {
+# 
+#   xlab_txt <- paste0("Z1 (", round(explained_variance[1] * 100, 1), "%)")
+#   ylab_txt <- paste0("Z2 (", round(explained_variance[2] * 100, 1), "%)")
+# 
+#   plot(
+#     Z[, 1], Z[, 2],
+#     pch = point_pch, cex = point_cex,
+#     xlab = xlab_txt, ylab = ylab_txt,
+#     main = "Experiment A: PCA + loadings vectors (X1–X6)"
+#   )
+#   abline(h = 0, v = 0, lty = 2, col = "gray")
+# 
+#   L <- pca$rotation[, 1:2, drop = FALSE]
+# 
+#   rx <- range(Z[, 1]); ry <- range(Z[, 2])
+#   sx <- diff(rx); sy <- diff(ry)
+# 
+#   mult <- arrow_scale * min(sx, sy) / max(sqrt(rowSums(L^2)))
+# 
+#   arrows(0, 0, L[, 1] * mult, L[, 2] * mult, length = 0.08)
+#   text(L[, 1] * mult, L[, 2] * mult, labels = rownames(L), pos = 3, cex = label_cex)
+# }
+
+# Для автоматичного масштабування (альтернативний візуалізатор)
+
+plot_pca_with_loadings <- function(Z, pca, explained_variance,
+                                   point_cex = 0.55, point_pch = 16,
+                                   arrow_scale = 0.85, label_cex = 0.9,
+                                   label_offset = 1.1) {
+
+  xlab_txt <- paste0("Z1 (", round(explained_variance[1] * 100, 1), "%)")
+  ylab_txt <- paste0("Z2 (", round(explained_variance[2] * 100, 1), "%)")
+
+  # Завантаження (loadings) для перших двох компонент
+  L <- pca$rotation[, 1:2, drop = FALSE]
+
+  # Масштабування стрілок: прив'язуємо до діапазону даних
+  rx <- range(Z[, 1]); ry <- range(Z[, 2])
+  sx <- diff(rx); sy <- diff(ry)
+  mult <- arrow_scale * min(sx, sy) / max(sqrt(rowSums(L^2)))
+
+  # Кінцеві координати стрілок (з масштабом)
+  arrow_ends <- L * mult
+
+  # Координати підписів (трохи далі за кінці стрілок)
+  label_pos <- arrow_ends * label_offset
+
+  # Об'єднуємо всі x та y для визначення загальних меж
+  all_x <- c(Z[, 1], arrow_ends[, 1], label_pos[, 1])
+  all_y <- c(Z[, 2], arrow_ends[, 2], label_pos[, 2])
+
+  # Додаємо невеликий margin (5%) для комфортного відступу
+  margin_x <- diff(range(all_x)) * 0.05
+  margin_y <- diff(range(all_y)) * 0.05
+
+  xlim_final <- range(all_x) + c(-margin_x, margin_x)
+  ylim_final <- range(all_y) + c(-margin_y, margin_y)
+
+  # Побудова графіка з розширеними межами
+  plot(
+    Z[, 1], Z[, 2],
+    pch = point_pch, cex = point_cex,
+    xlab = xlab_txt, ylab = ylab_txt,
+    main = "Experiment A: PCA + loadings vectors (X1–X6)",
+    xlim = xlim_final,
+    ylim = ylim_final
+  )
+  abline(h = 0, v = 0, lty = 2, col = "gray")
+
+  # Стрілки
+  arrows(0, 0, arrow_ends[, 1], arrow_ends[, 2], length = 0.08, col = "steelblue")
+
+  # Підписи
+  text(label_pos[, 1], label_pos[, 2], labels = rownames(L), pos = NULL, cex = label_cex)
+}
+
+
+
+{
+  plot_pca_with_loadings(Z, pca_model, explained)
+}
+```
+
+## Результат експерименту A (об’єкт для наступних експериментів)
+
+```{r}
+experiment_A <- list(
+  params = list(w = w),
+  X = X_train,
+  pca = pca_model,
+  Z = Z,
+  explained_variance = explained
+)
+
+str(experiment_A, max.level = 2)
+```
+
+---
+
+```{r}
+## =====================================================================
+## Діагностика реперних точок: які ряди/вікна відповідають виділеним точкам
+## (додаємо в кінець experiment_A.qmd, нічого вище не змінюємо)
+## =====================================================================
+
+# 1) Зафіксуємо "ідентифікатори" рядів у тому самому порядку, що й X_train/Z
+#    (важливо: порядок ts_list має відповідати порядку build_training_set)
+files <- list.files(data_path, pattern = "\\.txt$", full.names = TRUE)
+ts_list_all <- import_collection(data_path)  # повертає тільки ненульові
+# import_collection вже відкидає NULL, але порядок files збережеться лише якщо read_ts читає послідовно.
+# Тому зробимо список імен так само через read_ts:
+read_ts <- function(file) {
+  if (!file.exists(file) || file.size(file) == 0) return(NULL)
+  scan(file, quiet = TRUE)
+}
+ts_raw <- lapply(files, read_ts)
+keep_idx <- which(!sapply(ts_raw, is.null))
+files_kept <- files[keep_idx]
+ts_list_kept <- ts_raw[keep_idx]
+
+# 2) Побудуємо training set так, щоб зберегти мапінг "ряд -> рядок X_train"
+#    (повторюємо логіку build_training_set, але повертаємо ще й індекси)
+build_training_set_with_index <- function(ts_list, w) {
+  X_rows <- list()
+  idx_map <- integer(0)   # індекси рядів, що потрапили у вибірку
+  
+  for (i in seq_along(ts_list)) {
+    ts <- ts_list[[i]]
+    if (length(ts) < w) next
+    X_all <- aggregate_window(ts, w)
+    X1 <- X_all[1, , drop = FALSE]
+    X_rows[[length(X_rows) + 1]] <- X1
+    idx_map <- c(idx_map, i)
+  }
+  
+  X <- do.call(rbind, X_rows)
+  list(X = X, idx_map = idx_map)
+}
+
+tmp <- build_training_set_with_index(ts_list_kept, w)
+idx_map <- tmp$idx_map
+
+# sanity check: має збігатися з X_train
+stopifnot(nrow(tmp$X) == nrow(X_train))
+
+# 3) Функція: знайти точку, найближчу до заданого (x0,y0)
+nearest_point <- function(Z, x0, y0) {
+  d <- (Z[,1] - x0)^2 + (Z[,2] - y0)^2
+  which.min(d)
+}
+
+# 4) Вибір реперних точок.
+# Варіант А (автоматичні екстремуми, без ручних координат):
+#   1: "ліва верхня"  -> мінімізуємо Z1 і максимізуємо Z2 (за сумою рангів)
+#   2: "права верхня" -> максимізуємо Z1 і Z2
+#   3: "права центр"  -> максимізуємо Z1, мінімізуємо |Z2|
+#   4: "центр-низ"    -> мінімізуємо |Z1| і мінімізуємо Z2
+rank_score <- function(a, decreasing = FALSE) rank(a, ties.method = "first") * ifelse(decreasing, -1, 1)
+
+score_1 <- rank(Z[,1], ties.method="first") + rank(-Z[,2], ties.method="first")
+score_2 <- rank(-Z[,1], ties.method="first") + rank(-Z[,2], ties.method="first")
+score_3 <- rank(-Z[,1], ties.method="first") + rank(abs(Z[,2]), ties.method="first")
+score_4 <- rank(abs(Z[,1]), ties.method="first") + rank(Z[,2], ties.method="first")
+
+i1 <- which.min(score_1)
+i2 <- which.min(score_2)
+i3 <- which.min(score_3)
+i4 <- which.min(score_4)
+
+rep_idx <- c(`1`=i1, `2`=i2, `3`=i3, `4`=i4)
+
+# 5) Таблиця: які саме ряди/файли та які X1..X6 відповідають цим точкам
+rep_table <- do.call(rbind, lapply(names(rep_idx), function(lbl) {
+  row_id <- rep_idx[[lbl]]
+  ts_id <- idx_map[row_id]              # індекс у ts_list_kept/files_kept
+  file <- basename(files_kept[ts_id])
+  
+  cbind(
+    Point = lbl,
+    Row = row_id,
+    File = file,
+    Z1 = Z[row_id,1],
+    Z2 = Z[row_id,2],
+    X_train[row_id, , drop = FALSE]
+  )
+}))
+
+rep_table <- as.data.frame(rep_table, check.names = FALSE)
+rep_table
+
+# 6) Візуалізація: для кожної точки показати ряд + виділене вікно (1..w)
+#    і підписати значення X1..X6 (щоб "довести" інтерпретацію)
+plot_series_with_window <- function(ts, w, title) {
+  plot(ts, type="l", xlab="t", ylab="op(t)", main=title)
+  abline(v = c(1, w), lty=2, col="gray")
+  # підсвітимо перше вікно товстішою лінією
+  lines(1:w, ts[1:w], lwd=2)
+}
+
+par(mfrow = c(2,2), mar = c(4,4,3,1))
+for (lbl in names(rep_idx)) {
+  row_id <- rep_idx[[lbl]]
+  ts_id <- idx_map[row_id]
+  ts <- ts_list_kept[[ts_id]]
+  
+  ttl <- paste0(
+    "Point ", lbl, ": ", basename(files_kept[ts_id]),
+    "\nZ=(", round(Z[row_id,1],3), ", ", round(Z[row_id,2],3), ")",
+    " | X1=", round(X_train[row_id,"X1"],3),
+    " X2=", round(X_train[row_id,"X2"],3),
+    " X3=", round(X_train[row_id,"X3"],3),
+    " X4=", round(X_train[row_id,"X4"],3),
+    " X5=", round(X_train[row_id,"X5"],3),
+    " X6=", round(X_train[row_id,"X6"],3)
+  )
+  
+  plot_series_with_window(ts, w, ttl)
+}
+par(mfrow = c(1,1))
+
+# 7) Додаткова візуалізація: позначимо ці 4 точки на PCA-графіку
+{
+plot(
+  Z[,1], Z[,2],
+  pch=16, cex=0.5,
+  xlab = xlab_txt, ylab = ylab_txt,
+  main = "Experiment A: PCA with selected reference points"
+)
+abline(h=0, v=0, lty=2, col="gray")
+
+points(Z[rep_idx,1], Z[rep_idx,2], pch=0, cex=2)  # квадрати
+text(Z[rep_idx,1], Z[rep_idx,2], labels=names(rep_idx), pos=3, cex=1.1)
+}
+
+```
+
+
+
+
+
+

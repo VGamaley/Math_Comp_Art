@@ -86,6 +86,46 @@ run_experiment_A <- function(data_path, w = 10) {
   
   Z <- pca_model$x[, 1:2]
   
+
+# Вставка щодо повороту осей ----------------------------------------------
+
+  fix_pca_signs <- function(pca, X_train,
+                            axis_for_mean = 2, mean_col = "X1",
+                            axis_for_var  = 1,  var_col  = "X3") {
+    Z <- pca$x[, 1:2, drop = FALSE]
+    
+    # 1) орієнтація осі, що відповідає "рівню сентименту"
+    if (cor(Z[, axis_for_mean], X_train[[mean_col]]) < 0) {
+      pca$rotation[, axis_for_mean] <- -pca$rotation[, axis_for_mean]
+      pca$x[, axis_for_mean] <- -pca$x[, axis_for_mean]
+      Z[, axis_for_mean] <- -Z[, axis_for_mean]
+    }
+    
+    # 2) орієнтація осі, що відповідає "варіативності/напруженості"
+    if (cor(Z[, axis_for_var], X_train[[var_col]]) < 0) {
+      pca$rotation[, axis_for_var] <- -pca$rotation[, axis_for_var]
+      pca$x[, axis_for_var] <- -pca$x[, axis_for_var]
+      Z[, axis_for_var] <- -Z[, axis_for_var]
+    }
+    
+    list(pca = pca, Z = Z)
+  }
+  
+  # застосування:
+  tmp <- fix_pca_signs(res$pca, res$X, axis_for_mean = 2, mean_col = "X1",
+                       axis_for_var = 1, var_col = "X3")
+  
+  res$pca <- tmp$pca
+  res$Z   <- tmp$Z
+  rm(tmp)
+  
+  
+# Кінець вставки ----------------------------------------------------------
+
+  
+  
+  
+  
   list(
     X = X_train,
     pca = pca_model,

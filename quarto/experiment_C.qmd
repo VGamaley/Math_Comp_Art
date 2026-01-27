@@ -3,132 +3,196 @@ title: "Експеримент C: Динамічні метрики траєкт
 format:
   html:
     toc: true
-    toc-depth: 2
+    toc-depth: 3
     number-sections: true
 execute:
-  echo: false
+  echo: true
   warning: false
   message: false
 ---
 
 
-
-##  Підготовка середовища
-
-
+## Підготовка середовища
 
 ```{r}
-## Підключення модулів
+# Підключення модулів
 source("../R/01_import.R")
 source("../R/02_window_aggregation.R")
 source("../R/03_pca_fit.R")
 source("../R/04_projection.R")
 source("../R/06_dynamic_metrics.R")
-source("../R/run_experimet_C.R")
-
 ```
 
 
 ## Мета експерименту C
 
-Метою цього експерименту є кількісна оцінка **динамічних властивостей** еволюції настрою,  
+Метою цього експерименту є кількісна оцінка **динамічних властивостей** еволюції настрою,
 що подається у вигляді траєкторій у просторі перших двох головних компонент.
 
-На відміну від експериментів A та B, тут не навчаються нові моделі.  
-Усі обчислення базуються на вже побудованих PCA-траєкторіях  
-та динамічних метриках, запропонованих у розділі 2.5.
+На відміну від експериментів A та B, тут не навчаються нові моделі *на траєкторіях*.
+Але **PCA-модель** (як базис координат) будується **так само, як у Experiment A** —
+за одним вікном з кожного часового ряду.
 
 ---
 
-## Вхідні дані
 
-Цей експеримент використовує об’єкт `experiment_C`, отриманий шляхом виконання  
-скрипта `run_experiment_C.R`.
+## Параметри
 
 ```{r}
-experiment_C
+data_path <- "../data"
+w <- 10
+shift_overlap <- 1
+shift_no_overlap <- w
+```
+
+---
+
+
+## Побудова PCA-моделі як у Experiment A
+
+```{r}
+ts_list <- import_collection(data_path)
+
+# 1 вікно (перше) з кожного ряду -> навчальна матриця X_train
+build_training_set <- function(ts_list, w) {
+  rows <- lapply(ts_list, function(ts) {
+    if (length(ts) < w) return(NULL)
+    X_all <- aggregate_window(ts, w)     # перекривні вікна (крок=1)
+    X_all[1, , drop = FALSE]             # беремо тільки перше
+  })
+  do.call(rbind, rows[!sapply(rows, is.null)])
+}
+
+X_train <- build_training_set(ts_list, w)
+pca_model <- fit_pca(X_train)
+explained <- summary(pca_model)$importance[2, 1:2]
+explained
+```
+
+---
+
+
+## Вибір найдовшого ряду
+
+```{r}
+ts_lengths <- sapply(ts_list, length)
+summary(ts_lengths)
+
+idx_longest <- which.max(ts_lengths)
+ts_long <- ts_list[[idx_longest]]
+n_long <- length(ts_long)
+
+n_long
+```
+
+---
+
+
+## Віконна агрегація із зсувом s
+
+```{r}
+aggregate_window_shift <- function(ts, w, shift) {
+  n <- length(ts)
+  if (n < w) return(NULL)
+
+  starts <- seq(1, n - w + 1, by = shift)
+
+  do.call(rbind, lapply(starts, function(i) {
+    window <- ts[i:(i + w - 1)]
+    data.frame(
+      X1 = mean(window),
+      X2 = median(window),
+      X3 = sd(window),
+      X4 = min(window),
+      X5 = max(window),
+      X6 = max(window) - min(window)
+    )
+  }))
+}
+```
+
+---
+
+## Формування траєкторій та метрик
+
+```{r}
+# overlap
+X_overlap <- aggregate_window_shift(ts_long, w, shift_overlap)
+Z_overlap <- predict(pca_model, X_overlap)[, 1:2]
+metrics_overlap <- trajectory_metrics(Z_overlap)
+
+# no-overlap
+X_no <- aggregate_window_shift(ts_long, w, shift_no_overlap)
+Z_no <- predict(pca_model, X_no)[, 1:2]
+metrics_no <- trajectory_metrics(Z_no)
+
+K_overlap <- nrow(Z_overlap)
+K_no <- nrow(Z_no)
+
+experiment_C <- list(
+  params = list(w = w, shift_overlap = shift_overlap, shift_no_overlap = shift_no_overlap),
+  series = list(n = n_long),
+  overlap = list(Z = Z_overlap, metrics = metrics_overlap, K = K_overlap),
+  no_overlap = list(Z = Z_no, metrics = metrics_no, K = K_no),
+  explained_variance = explained
+)
+
+str(experiment_C, max.level = 2)
 ```
 
 ---
 
 ## PCA-траєкторії
 
-### Перекриті вікна
-
-*(w = 10, зсув = 1)*
+### Перекриті вікна *(w = 10, зсув = 1)*
 
 ```{r}
-Z_overlap <- experiment_C$overlap$Z
+xlab_txt <- paste0("Z1 (", round(explained[1] * 100, 1), "%)")
+ylab_txt <- paste0("Z2 (", round(explained[2] * 100, 1), "%)")
 
-{
-  plot(
-    Z_overlap[, 1], Z_overlap[, 2],
-    type = "o",
-    pch = 16,
-    cex = 0.5,
-    xlab = expression(Z[1]),
-    ylab = expression(Z[2]),
-    main = "PCA-траєкторія: перекриті вікна"
-  )
-  
-  abline(h = 0, v = 0, lty = 2, col = "gray")
-}
-
+plot(
+  Z_overlap[, 1], Z_overlap[, 2],
+  type = "n",
+  xlab = xlab_txt,
+  ylab = ylab_txt,
+  main = paste0("PCA-траєкторія: перекриті вікна (w=", w, ", shift=", shift_overlap, "), K=", K_overlap)
+)
+lines(Z_overlap[, 1], Z_overlap[, 2], lty = 2)
+points(Z_overlap[, 1], Z_overlap[, 2], pch = 16, cex = 0.4)
+abline(h = 0, v = 0, lty = 2, col = "gray")
 ```
 
 ---
 
-### Неперекриті вікна
-
-*(w = 10, зсув = 10)*
+### Неперекриті вікна *(w = 10, зсув = 10)*
 
 ```{r}
-Z_no <- experiment_C$no_overlap$Z
-
-{
 plot(
   Z_no[, 1], Z_no[, 2],
-  type = "o",
-  pch = 16,
-  cex = 0.8,
-  xlab = expression(Z[1]),
-  ylab = expression(Z[2]),
-  main = "PCA-траєкторія: неперекриті вікна"
+  type = "n",
+  xlab = xlab_txt,
+  ylab = ylab_txt,
+  main = paste0("PCA-траєкторія: неперекриті вікна (w=", w, ", shift=", shift_no_overlap, "), K=", K_no)
 )
-
-text(
-  Z_no[, 1], Z_no[, 2],
-  labels = seq_len(nrow(Z_no)),
-  pos = 3,
-  cex = 0.7
-)
-
+lines(Z_no[, 1], Z_no[, 2], lty = 2)
+points(Z_no[, 1], Z_no[, 2], pch = 16, cex = 0.8)
+text(Z_no[, 1], Z_no[, 2], labels = seq_len(nrow(Z_no)), pos = 3, cex = 0.7)
 abline(h = 0, v = 0, lty = 2, col = "gray")
-}
 ```
 
 ---
 
-## Динамічні метрики
-
-Наведені нижче метрики точно відповідають формулам (33)–(36),  
-запропонованим у розділі 2.5.
+## Динамічні метрики (розділ 2.5)
 
 ```{r}
 metrics_table <- data.frame(
   Режим = c("Перекриті вікна", "Неперекриті вікна"),
-  Довжина_траєкторії_L = c(
-    experiment_C$overlap$metrics$length,
-    experiment_C$no_overlap$metrics$length
-  ),
-  Середня_швидкість_v = c(
-    experiment_C$overlap$metrics$mean_speed,
-    experiment_C$no_overlap$metrics$mean_speed
-  ),
-  Середній_кут_theta = c(
-    experiment_C$overlap$metrics$mean_angle,
-    experiment_C$no_overlap$metrics$mean_angle
-  )
+  w = c(w, w),
+  shift = c(shift_overlap, shift_no_overlap),
+  K = c(K_overlap, K_no),
+  Довжина_траєкторії_L = c(metrics_overlap$length, metrics_no$length),
+  Середня_швидкість_v = c(metrics_overlap$mean_speed, metrics_no$mean_speed),
+  Середній_кут_theta = c(metrics_overlap$mean_angle, metrics_no$mean_angle)
 )
 
 metrics_table
@@ -138,24 +202,19 @@ metrics_table
 
 ## Інтерпретація
 
-Результати чітко демонструють, що:
-
-* **Перекриті вікна** дають більш гладку, але довшу траєкторію,  
-  що відображає поступову еволюцію настрою.
-* **Неперекриті вікна** призводять до коротших траєкторій із вищою  
-  середньою швидкістю та більшими кутовими відхиленнями, що відповідає  
-  більш різким переходам між станами.
-
-Ці спостереження підтверджують сильну залежність динамічних характеристик настрою  
-від параметрів агрегації вікон, як обговорювалося в розділі 2.5.
+* **Перекриті вікна** (shift = 1) формують **щільну траєкторію** з малою середньою довжиною кроку:
+  це відповідає “інерційній” еволюції локальних характеристик вікна.
+* **Неперекриті вікна** (shift = w) формують **рідку траєкторію** зі значно більшими кроками та, як правило, більшими кутовими змінами:
+  це відповідає переходам між відносно незалежними “станами” дискусії.
 
 ---
 
 ## Висновки
 
-Експеримент C надає кількісне підтвердження динамічної інтерпретації  
-траєкторій настрою в PCA-просторі та завершує методологічну рамку,  
-запропоновану в даній роботі.
+Експеримент C надає кількісні метрики (L, v̄, θ̄), що дозволяють порівнювати динаміку настрою
+в різних режимах віконної агрегації на єдиній PCA-основі.
+
+---
 
 
 

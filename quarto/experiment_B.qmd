@@ -1,0 +1,723 @@
+---
+title: "Експеримент B: Траєкторія одного довгого ряду у PCA-просторі (перекриття vs без перекриття)"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+
+```{r}
+# Підключення модулів
+source("../R/01_import.R")
+source("../R/02_window_aggregation.R")
+source("../R/03_pca_fit.R")
+source("../R/04_projection.R")
+source("../R/06_dynamic_metrics.R")
+```
+
+## Мета експерименту
+
+Експеримент B:
+
+1. Навчає PCA (як в Experiment A) на колекції рядів.
+2. Обирає **найдовший ряд** і будує траєкторію в ((Z_1, Z_2)) при різних режимах віконної агрегації:
+
+* перекриття (shift = 1),
+* без перекриття (shift = w).
+
+3. Обчислює метрики (L), (\bar v), (\bar\theta).
+
+## Параметри
+
+```{r}
+data_path <- "../data"
+w <- 10
+shift_overlap <- 1
+shift_no_overlap <- w
+```
+
+## Підготовка PCA-моделі (як в Experiment A)
+
+```{r}
+ts_list <- import_collection(data_path)
+
+build_training_set <- function(ts_list, w) {
+  rows <- lapply(ts_list, function(ts) {
+    if (length(ts) < w) return(NULL)
+    X_all <- aggregate_window(ts, w)
+    X_all[1, , drop = FALSE]
+  })
+  do.call(rbind, rows[!sapply(rows, is.null)])
+}
+
+X_train <- build_training_set(ts_list, w)
+pca_model <- fit_pca(X_train)
+explained <- summary(pca_model)$importance[2, 1:2]
+```
+
+## Вибір найдовшого ряду
+
+```{r}
+ts_lengths <- sapply(ts_list, length)
+summary(ts_lengths)
+
+idx_longest <- which.max(ts_lengths)
+ts_long <- ts_list[[idx_longest]]
+n_long <- length(ts_long)
+
+n_long
+```
+
+## Віконна агрегація із зсувом s (локальна реалізація для Experiment B)
+
+```{r}
+aggregate_window_shift <- function(ts, w, shift) {
+  n <- length(ts)
+  if (n < w) return(NULL)
+
+  starts <- seq(1, n - w + 1, by = shift)
+
+  do.call(rbind, lapply(starts, function(i) {
+    window <- ts[i:(i + w - 1)]
+    data.frame(
+      X1 = mean(window),
+      X2 = median(window),
+      X3 = sd(window),
+      X4 = min(window),
+      X5 = max(window),
+      X6 = max(window) - min(window)
+    )
+  }))
+}
+```
+
+## Проєкції та кількість вікон K
+
+```{r}
+X_overlap <- aggregate_window_shift(ts_long, w, shift_overlap)
+Z_overlap <- predict(pca_model, X_overlap)[, 1:2]
+
+X_no <- aggregate_window_shift(ts_long, w, shift_no_overlap)
+Z_no <- predict(pca_model, X_no)[, 1:2]
+
+K_overlap <- nrow(Z_overlap)
+K_no <- nrow(Z_no)
+
+K_overlap
+K_no
+```
+
+## Композитна візуалізація: ряд + дві траєкторії
+
+**Формат:**
+Часовий ряд (широко)
+Потім: PCA(перекриття) | PCA(без перекриття)
+
+```{r}
+layout(
+  matrix(c(1, 1,
+           2, 3), nrow = 2, byrow = TRUE),
+  heights = c(1.2, 1)
+)
+
+par(mar = c(4, 4, 2.5, 1))
+
+# (a) Часовий ряд
+{
+plot(
+  ts_long, type = "l",
+  main = paste0("(a) Sentiment time series op(t), n = ", n_long),
+  xlab = "Time index",
+  ylab = "Sentiment score"
+)
+
+# (b) Перекривні вікна
+plot(
+  Z_overlap[, 1], Z_overlap[, 2],
+  type = "n",
+  main = paste0("(b) PCA: overlap (w=", w, ", shift=", shift_overlap, "), K=", K_overlap),
+  xlab = paste0("Z1 (", round(explained[1] * 100, 1), "%)"),
+  ylab = paste0("Z2 (", round(explained[2] * 100, 1), "%)")
+)
+lines(Z_overlap[, 1], Z_overlap[, 2], lty = 2)
+points(Z_overlap[, 1], Z_overlap[, 2], pch = 16, cex = 0.35)
+abline(h = 0, v = 0, lty = 2, col = "gray")
+
+# (c) Без перекриття
+plot(
+  Z_no[, 1], Z_no[, 2],
+  type = "n",
+  main = paste0("(c) PCA: no overlap (w=", w, ", shift=", shift_no_overlap, "), K=", K_no),
+  xlab = paste0("Z1 (", round(explained[1] * 100, 1), "%)"),
+  ylab = paste0("Z2 (", round(explained[2] * 100, 1), "%)")
+)
+lines(Z_no[, 1], Z_no[, 2], lty = 2)
+points(Z_no[, 1], Z_no[, 2], pch = 16, cex = 0.7)
+text(Z_no[, 1], Z_no[, 2], labels = seq_len(nrow(Z_no)), pos = 3, cex = 0.7)
+abline(h = 0, v = 0, lty = 2, col = "gray")
+
+layout(1)
+}
+```
+
+## Динамічні метрики (розділ 2.5)
+
+```{r}
+metrics_overlap <- trajectory_metrics(Z_overlap)
+metrics_no <- trajectory_metrics(Z_no)
+
+metrics_table <- data.frame(
+  Mode = c("Overlap (shift=1)", "No overlap (shift=w)"),
+  w = c(w, w),
+  shift = c(shift_overlap, shift_no_overlap),
+  K = c(K_overlap, K_no),
+  L = c(metrics_overlap$length, metrics_no$length),
+  v_mean = c(metrics_overlap$mean_speed, metrics_no$mean_speed),
+  theta_mean = c(metrics_overlap$mean_angle, metrics_no$mean_angle)
+)
+
+metrics_table
+```
+
+## Результат експерименту B (об’єкт)
+
+```{r}
+experiment_B <- list(
+  params = list(w = w, shift_overlap = shift_overlap, shift_no_overlap = shift_no_overlap),
+  series = list(n = n_long),
+  overlap = list(Z = Z_overlap, metrics = metrics_overlap),
+  no_overlap = list(Z = Z_no, metrics = metrics_no)
+)
+
+str(experiment_B, max.level = 2)
+```
+
+## 1) Таблиця зон (методологічна, без “бот-лейблів”)
+
+```{r}
+zones_table <- data.frame(
+  Zone = paste0("Z", 1:8),
+  Location = c(
+    "Z1>0, Z2>0",
+    "Z1≈0, Z2>>0",
+    "Z1>0, Z2≈0",
+    "Z1<0, Z2≈0",
+    "Z1<0, Z2<0",
+    "Z1≈0, Z2<0",
+    "Z1>0, Z2<0",
+    "Center of cloud"
+  ),
+  Dominant_aggregates = c(
+    "X1, X2, X5",
+    "X4, X3, X6",
+    "X1, X2",
+    "X1, X2",
+    "X3, X6",
+    "X3",
+    "X5, X6",
+    "Balanced"
+  ),
+  Geometric_meaning = c(
+    "High mean tone + variability",
+    "Neutral mean + maximal instability",
+    "Stable positive",
+    "Stable negative",
+    "Negative + sharp local changes",
+    "Low variability / flat dynamics",
+    "Positive background + negative impulses",
+    "Average/background state"
+  ),
+  Social_scenario = c(
+    "Active positive discussion / emotional bursts",
+    "Conflict phase or polarization-like regime",
+    "Consensus positive tone",
+    "Consensus negative tone",
+    "Provocative spikes / short disruptive bursts",
+    "Monotonous repetitive behavior",
+    "Contrasting inserts into positive background",
+    "Background chatter/noise"
+  ),
+  stringsAsFactors = FALSE
+)
+
+zones_table
+
+```
+
+
+## 2) Зональна розмітка траєкторії (квадранти + “центр”)
+
+```{r}
+assign_zone <- function(Z, center_radius = 0.08) {
+  z1 <- Z[,1]; z2 <- Z[,2]
+  r <- sqrt(z1^2 + z2^2)
+
+  zone <- character(length(z1))
+
+  # Центр (фонова зона)
+  zone[r <= center_radius] <- "Z8"
+
+  # Квадранти (проста базова розмітка)
+  zone[r > center_radius & z1 > 0 & z2 > 0]  <- "Z1"
+  zone[r > center_radius & z1 > 0 & z2 <= 0] <- "Z7"
+  zone[r > center_radius & z1 <= 0 & z2 > 0] <- "Z2"
+  zone[r > center_radius & z1 <= 0 & z2 <= 0] <- "Z5"
+
+  zone
+}
+
+zone_overlap <- assign_zone(Z_overlap)
+zone_no <- assign_zone(Z_no)
+
+table(zone_overlap)
+table(zone_no)
+
+```
+
+
+center_radius — керований параметр. Його можна потім узгодити з “хмарою” (наприклад, підібрати як 10–15% квантиль радіуса).
+
+
+## 3) Частоти + переходи між зонами
+
+```{r}
+zone_stats <- function(zone_vec) {
+  freq <- sort(table(zone_vec), decreasing = TRUE)
+
+  transitions <- paste(zone_vec[-length(zone_vec)], "→", zone_vec[-1])
+  trans_freq <- sort(table(transitions), decreasing = TRUE)
+
+  list(freq = freq, transitions = trans_freq)
+}
+
+stats_overlap <- zone_stats(zone_overlap)
+stats_no <- zone_stats(zone_no)
+
+stats_overlap$freq
+stats_no$freq
+
+head(stats_overlap$transitions, 10)
+head(stats_no$transitions, 10)
+
+```
+
+
+## 4) Візуалізація траєкторії з підсвіткою зон (без зміни старих графіків)
+
+```{r}
+plot_zones <- function(Z, zone, main, cex_pts = 0.5, show_numbers = FALSE) {
+  plot(Z[,1], Z[,2],
+       type = "n",
+       xlab = expression(Z[1]),
+       ylab = expression(Z[2]),
+       main = main)
+
+  abline(h = 0, v = 0, lty = 2, col = "gray")
+
+  # Ламана пунктиром
+  lines(Z[,1], Z[,2], lty = 2)
+
+  # Підсвітка зон (base R: різні pch для зон)
+  pch_map <- c(Z1=16, Z2=17, Z5=15, Z7=18, Z8=1)
+  pch_vec <- pch_map[zone]
+  pch_vec[is.na(pch_vec)] <- 4
+
+  points(Z[,1], Z[,2], pch = pch_vec, cex = cex_pts)
+
+  if (show_numbers) {
+    text(Z[,1], Z[,2], labels = seq_len(nrow(Z)), pos = 3, cex = 0.7)
+  }
+}
+
+par(mfrow = c(1,2))
+
+plot_zones(
+  Z_overlap, zone_overlap,
+  main = paste0("Zones: overlap (w=", w, ", shift=", shift_overlap, ")"),
+  cex_pts = 0.35,
+  show_numbers = FALSE
+)
+
+plot_zones(
+  Z_no, zone_no,
+  main = paste0("Zones: no overlap (w=", w, ", shift=", shift_no_overlap, ")"),
+  cex_pts = 0.8,
+  show_numbers = TRUE
+)
+
+par(mfrow = c(1,1))
+
+```
+
+## A) “Зони” у PCA-площині: формалізація без “ботів”
+
+Щоб не придумувати межі “на око”, беремо квантільний поділ по Z1 та Z2 на 3 рівні: low / mid / high. Це дає 9 зон (L/M/H × L/M/H). Потім ці 9 зон легко “персоніфікувати” твоїми стрілками 1–8 (це вже інтерпретація поверх формалізації).
+
+```{r}
+# -----------------------------
+# Zone labeling (data-driven)
+# -----------------------------
+zone_label_3x3 <- function(Z, q = c(0.33, 0.66)) {
+  q1 <- quantile(Z[,1], probs = q, na.rm = TRUE)
+  q2 <- quantile(Z[,2], probs = q, na.rm = TRUE)
+
+  z1_bin <- cut(Z[,1], breaks = c(-Inf, q1[1], q1[2], Inf), labels = c("L","M","H"))
+  z2_bin <- cut(Z[,2], breaks = c(-Inf, q2[1], q2[2], Inf), labels = c("L","M","H"))
+
+  # Напр. "H_M" = Z1 high, Z2 mid
+  paste0(z1_bin, "_", z2_bin)
+}
+
+zones_overlap <- zone_label_3x3(Z_overlap)
+zones_no      <- zone_label_3x3(Z_no)
+
+table(zones_overlap)
+table(zones_no)
+
+```
+
+Що це дає:
+
+“де траєкторія була більшість часу” (частоти зон),
+
+“які зони вона відвідує” (послідовність зон уздовж k).
+
+## B) Ключові ділянки траєкторії: де найбільші кроки та найрізкіші повороти
+1) Найбільші кроки (інтенсивність змін)
+
+Це топ-стрибки за довжиною сегмента ‖z_k − z_{k-1}‖.
+
+
+```{r}
+# -----------------------------
+# Key segments: biggest steps
+# -----------------------------
+step_lengths_overlap <- sqrt(rowSums(diff(Z_overlap)^2))
+step_lengths_no      <- sqrt(rowSums(diff(Z_no)^2))
+
+topN <- 10
+
+top_steps_overlap <- order(step_lengths_overlap, decreasing = TRUE)[1:min(topN, length(step_lengths_overlap))]
+top_steps_no      <- order(step_lengths_no, decreasing = TRUE)[1:min(topN, length(step_lengths_no))]
+
+top_steps_overlap
+top_steps_no
+
+```
+
+І одразу — які це зони (перехід зона_k-1 -> зона_k):
+
+```{r}
+step_transitions_overlap <- data.frame(
+  k = top_steps_overlap + 1,
+  from = zones_overlap[top_steps_overlap],
+  to   = zones_overlap[top_steps_overlap + 1],
+  step = step_lengths_overlap[top_steps_overlap]
+)
+
+step_transitions_no <- data.frame(
+  k = top_steps_no + 1,
+  from = zones_no[top_steps_no],
+  to   = zones_no[top_steps_no + 1],
+  step = step_lengths_no[top_steps_no]
+)
+
+step_transitions_overlap
+step_transitions_no
+
+```
+
+
+## 2) Найрізкіші повороти (θ)
+
+У твоїй реалізації trajectory_metrics():
+
+angles[k] відповідає куту між сегментами (k→k+1) та (k+1→k+2),
+
+тобто “центр” повороту — точка k+1 (в координатах Z).
+
+Беремо топ-θ (ігноруючи NA):
+
+
+```{r}
+# -----------------------------
+# Key turns: largest angles θ
+# -----------------------------
+angles_overlap <- metrics_overlap$angles
+angles_no      <- metrics_no$angles
+
+top_turns_overlap <- order(angles_overlap, decreasing = TRUE, na.last = NA)[1:min(topN, sum(!is.na(angles_overlap)))]
+top_turns_no      <- order(angles_no, decreasing = TRUE, na.last = NA)[1:min(topN, sum(!is.na(angles_no)))]
+
+# k_angle indexes correspond to "turn centered at point (k+1)"
+turns_overlap <- data.frame(
+  k_angle = top_turns_overlap,
+  k_center = top_turns_overlap + 1,
+  theta = angles_overlap[top_turns_overlap],
+  zone = zones_overlap[top_turns_overlap + 1]
+)
+
+turns_no <- data.frame(
+  k_angle = top_turns_no,
+  k_center = top_turns_no + 1,
+  theta = angles_no[top_turns_no],
+  zone = zones_no[top_turns_no + 1]
+)
+
+turns_overlap
+turns_no
+
+```
+
+
+## C) Прив’язка до часу: які індекси ряду / які вікна це породили
+
+У Experiment B у нас вікна будуються стартами:
+
+overlap: start_k = 1 + (k-1)*shift_overlap
+
+no overlap: start_k = 1 + (k-1)*shift_no_overlap
+
+Додамо допоміжну функцію та одразу витягнемо вікна для top-поворотів (щоб ти міг “очима” підтвердити інтерпретацію):
+
+
+```{r}
+# -----------------------------
+# Map k -> window indices in ts_long
+# -----------------------------
+window_start <- function(k, shift) 1 + (k - 1) * shift
+
+extract_window <- function(ts, start, w) ts[start:(start + w - 1)]
+
+# приклад: витягнути вікна для найрізкіших поворотів (overlap)
+turns_overlap$start <- window_start(turns_overlap$k_center, shift_overlap)
+turns_overlap$end   <- turns_overlap$start + w - 1
+
+turns_no$start <- window_start(turns_no$k_center, shift_no_overlap)
+turns_no$end   <- turns_no$start + w - 1
+
+turns_overlap
+turns_no
+
+```
+
+
+Візуалізація кількох “поворотних” вікон (overlap)
+
+
+```{r}
+# -----------------------------
+# Plot windows behind sharp turns (overlap)
+# -----------------------------
+par(mfrow = c(2, 3), mar = c(3, 3, 3, 1))
+
+showN <- min(6, nrow(turns_overlap))
+for (i in 1:showN) {
+  st <- turns_overlap$start[i]
+  en <- turns_overlap$end[i]
+  win <- extract_window(ts_long, st, w)
+
+  plot(win, type = "l",
+       main = paste0("Turn#", i,
+                     "\nk=", turns_overlap$k_center[i],
+                     ", θ=", round(turns_overlap$theta[i], 2),
+                     "\n[", st, ":", en, "] ", turns_overlap$zone[i]),
+       xlab = "t", ylab = "op(t)")
+  abline(v = c(1, w), lty = 2, col = "gray")
+}
+
+par(mfrow = c(1,1))
+
+```
+
+
+Те саме можна зробити для turns_no (там вікон менше — ще наочніше).
+
+## D) Позначити “гарячі” повороти на траєкторії (на графіку)
+
+Щоб “у статтю” або для аналізу — маркуємо точки k_center великим символом.
+
+
+```{r}
+# -----------------------------
+# Mark sharp turns on trajectory plots
+# -----------------------------
+plot(Z_overlap[,1], Z_overlap[,2], type="n",
+     xlab="Z1", ylab="Z2", main="Overlap trajectory: sharp turns marked")
+lines(Z_overlap[,1], Z_overlap[,2], lty=2)
+points(Z_overlap[,1], Z_overlap[,2], pch=16, cex=0.35)
+abline(h=0,v=0,lty=2,col="gray")
+
+idx_turn_points <- unique(turns_overlap$k_center)
+points(Z_overlap[idx_turn_points,1], Z_overlap[idx_turn_points,2], pch=21, cex=1.4)  # “обведенням”
+text(Z_overlap[idx_turn_points,1], Z_overlap[idx_turn_points,2],
+     labels = idx_turn_points, pos=3, cex=0.7)
+
+# no-overlap
+plot(Z_no[,1], Z_no[,2], type="n",
+     xlab="Z1", ylab="Z2", main="No-overlap trajectory: sharp turns marked")
+lines(Z_no[,1], Z_no[,2], lty=2)
+points(Z_no[,1], Z_no[,2], pch=16, cex=0.7)
+abline(h=0,v=0,lty=2,col="gray")
+
+idx_turn_points_no <- unique(turns_no$k_center)
+points(Z_no[idx_turn_points_no,1], Z_no[idx_turn_points_no,2], pch=21, cex=1.4)
+text(Z_no[idx_turn_points_no,1], Z_no[idx_turn_points_no,2],
+     labels = idx_turn_points_no, pos=3, cex=0.8)
+
+```
+
+Як ми це інтерпретуємо “в тому ж стилі”
+
+Після запуску цього блоку у тебе буде три типи результатів:
+
+Таблиця зон (частоти)
+→ показує, де траєкторія “живе” найчастіше.
+
+Топ-стрибки (step_lengths)
+→ “найсильніші зміни стану”, часто це подієві фрагменти.
+
+Топ-повороти (θ)
+→ “зміна напрямку еволюції”, тобто злам/перелом у дискусії.
+
+І тепер головна “наукова” формула в нашому стилі:
+
+Підозрілими для подальшої семантичної перевірки є точки/вікна з великими θ,
+бо вони означають не просто сильну зміну, а зміну характеру зміни.
+
+
+```{r}
+# ============================================================
+# Візуалізатор: (1) часовий ряд з підсвіченими no-overlap вікнами
+#               (2) no-overlap PCA з підсвіченими "різкими поворотами"
+# ============================================================
+
+# --- 0) Перевірки на наявність потрібних об'єктів (на всяк випадок)
+stopifnot(exists("ts_long"), exists("w"), exists("shift_no_overlap"))
+stopifnot(exists("Z_no"), exists("metrics_no"))
+
+K_no <- nrow(Z_no)
+
+# --- 1) Індекси стартів/фінішів no-overlap вікон (точка j ↔ вікно j)
+starts_no <- seq(1, length(ts_long) - w + 1, by = shift_no_overlap)
+ends_no   <- starts_no + w - 1
+
+stopifnot(length(starts_no) == K_no)
+
+# --- 2) Різкі повороти за кутами θ (angles довжини K_no - 2)
+angles_no <- metrics_no$angles
+
+# Обираємо правило відбору "sharp turns":
+# Варіант A (рекомендую): топ-m найбільших кутів
+m_top <- min(5, length(angles_no))  # можна змінити
+ord <- order(angles_no, decreasing = TRUE, na.last = NA)
+sharp_k <- ord[seq_len(m_top)]      # індекси k у angles
+
+# Переводимо k -> point index у Z_no: sharp point = k+1
+sharp_points <- sort(unique(sharp_k + 1))
+
+# Якщо хочеш порогове правило замість топ-m, заміни блок вище на:
+# thr <- quantile(angles_no, 0.85, na.rm = TRUE)
+# sharp_k <- which(angles_no >= thr)
+# sharp_points <- sort(unique(sharp_k + 1))
+
+# --- 3) Композитний рисунок: time series (верх) + PCA (низ)
+layout(
+  matrix(c(1, 1,
+           2, 2), nrow = 2, byrow = TRUE),
+  heights = c(1.2, 1)
+)
+
+par(mar = c(4, 4, 2.5, 1))
+
+# ========== (a) Time series + highlighted windows ==========
+plot(
+  ts_long, type = "l",
+  main = paste0("(a) op(t) with highlighted no-overlap windows (w=", w, ", shift=", shift_no_overlap, ")"),
+  xlab = "Time index",
+  ylab = "Sentiment score"
+)
+
+# Підсвічуємо вікна, що відповідають sharp_points
+# (малюємо напівпрозорий прямокутник на всю висоту графіка)
+usr <- par("usr")  # (x1, x2, y1, y2)
+for (j in sharp_points) {
+  rect(
+    xleft   = starts_no[j],
+    xright  = ends_no[j],
+    ybottom = usr[3],
+    ytop    = usr[4],
+    border  = NA,
+    col     = rgb(1, 0, 0, 0.12)
+  )
+}
+
+# Поверх підсвітки — ще раз лінію (щоб не "втопилась")
+lines(ts_long)
+
+# Для читабельності: вертикальні пунктири по старту цих вікон
+abline(v = starts_no[sharp_points], lty = 3, col = "red")
+
+# ========== (b) PCA no-overlap + marked sharp turns ==========
+plot(
+  Z_no[, 1], Z_no[, 2],
+  type = "n",
+  main = "(b) No-overlap PCA trajectory: sharp turns highlighted",
+  xlab = expression(Z[1]),
+  ylab = expression(Z[2])
+)
+
+# ламана пунктиром
+lines(Z_no[, 1], Z_no[, 2], lty = 2)
+
+# усі точки — дрібні
+points(Z_no[, 1], Z_no[, 2], pch = 16, cex = 0.7)
+
+# нумерація всіх точок (як у твоєму стилі)
+text(
+  Z_no[, 1], Z_no[, 2],
+  labels = seq_len(K_no),
+  pos = 3,
+  cex = 0.7
+)
+
+# підсвічені точки "поворотів" — колом + червона обводка
+points(
+  Z_no[sharp_points, 1], Z_no[sharp_points, 2],
+  pch = 1, cex = 1.2, lwd = 2, col = "red"
+)
+
+# підписуємо їхні θ (кут у радіанах) біля відповідної вершини
+# (кут angles[k] відповідає вершині k+1, тобто point = k+1)
+theta_labels <- rep("", K_no)
+theta_labels[sharp_points] <- sprintf("θ=%.2f", angles_no[sharp_points - 1])
+
+text(
+  Z_no[sharp_points, 1], Z_no[sharp_points, 2],
+  labels = theta_labels[sharp_points],
+  pos = 1,
+  cex = 0.75,
+  col = "red"
+)
+
+abline(h = 0, v = 0, lty = 2, col = "gray")
+
+layout(1)
+
+# --- 4) (Опційно) Службовий вивід: які точки і які вікна виділились
+sharp_report <- data.frame(
+  point = sharp_points,
+  window_start = starts_no[sharp_points],
+  window_end = ends_no[sharp_points],
+  theta = angles_no[sharp_points - 1]
+)
+sharp_report
+
+```
+
